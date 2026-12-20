@@ -40,12 +40,13 @@ road.rotation.x = -Math.PI / 2; road.position.set(0, .025, 0); scene.add(road);
 const crossRoad = new THREE.Mesh(new THREE.PlaneGeometry(180, 10), roadMat);
 crossRoad.rotation.x = -Math.PI / 2; crossRoad.position.y = .03; scene.add(crossRoad);
 
+const cameraBlockers=[];
 function building(x,z,w,d,color=0x77766b){
   const group = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(w,5,d),new THREE.MeshStandardMaterial({color,roughness:1}));
-  body.position.y=2.5; body.castShadow=true; body.receiveShadow=true; group.add(body);
+  body.position.y=2.5; body.castShadow=true; body.receiveShadow=true; group.add(body); cameraBlockers.push(body);
   const roof = new THREE.Mesh(new THREE.BoxGeometry(w+0.7,.6,d+0.7),new THREE.MeshStandardMaterial({color:0x4a4b43,roughness:1}));
-  roof.position.y=5.3; roof.castShadow=true; group.add(roof); group.position.set(x,0,z); scene.add(group);
+  roof.position.y=5.3; roof.castShadow=true; group.add(roof); cameraBlockers.push(roof); group.position.set(x,0,z); scene.add(group);
 }
 building(-27,-24,13,10,0x8b8878); building(31,-29,15,11,0x8a795f);
 building(-35,31,11,14,0x777d70); building(27,35,14,10,0x93836c);
@@ -58,9 +59,9 @@ for(let i=0;i<95;i++){
   if(Math.abs(x)<10 || Math.abs(z)<8) continue;
   const h=3+Math.random()*3;
   const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.25,.38,h,6),trunkMat);
-  trunk.position.set(x,h/2,z); trunk.castShadow=true; scene.add(trunk);
+  trunk.position.set(x,h/2,z); trunk.castShadow=true; scene.add(trunk); cameraBlockers.push(trunk);
   const crown=new THREE.Mesh(new THREE.ConeGeometry(2.1+Math.random(),4.2,7),treeMat);
-  crown.position.set(x,h+1.5,z); crown.castShadow=true; scene.add(crown);
+  crown.position.set(x,h+1.5,z); crown.castShadow=true; scene.add(crown); cameraBlockers.push(crown);
 }
 
 // Placeholder soldier assembled from simple meshes; replace with animated GLB in Phase 2.
@@ -82,11 +83,26 @@ soldier.position.set(0,0,12);
 const keys=new Set();
 addEventListener('keydown',e=>keys.add(e.code));
 addEventListener('keyup',e=>keys.delete(e.code));
-let yaw=0, drag=false, lastX=0;
-renderer.domElement.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;renderer.domElement.setPointerCapture(e.pointerId)});
-renderer.domElement.addEventListener('pointermove',e=>{if(drag){yaw-=(e.clientX-lastX)*.006;lastX=e.clientX}});
-renderer.domElement.addEventListener('pointerup',()=>drag=false);
-renderer.domElement.addEventListener('pointercancel',()=>drag=false);
+let yaw=0, pitch=.38, cameraDistance=11, drag=false, lastX=0, lastY=0;
+const cameraRay=new THREE.Raycaster();
+renderer.domElement.style.touchAction='none';
+renderer.domElement.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse' && e.button!==0) return;
+  drag=true; lastX=e.clientX; lastY=e.clientY;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove',e=>{
+  if(!drag) return;
+  yaw-=(e.clientX-lastX)*.006;
+  pitch=THREE.MathUtils.clamp(pitch+(e.clientY-lastY)*.004,-.12,1.05);
+  lastX=e.clientX; lastY=e.clientY;
+});
+function stopCameraDrag(){drag=false}
+renderer.domElement.addEventListener('pointerup',stopCameraDrag);
+renderer.domElement.addEventListener('pointercancel',stopCameraDrag);
+renderer.domElement.addEventListener('wheel',e=>{
+  cameraDistance=THREE.MathUtils.clamp(cameraDistance+e.deltaY*.012,6,17);
+},{passive:true});
 
 const stick=document.querySelector('#stick'), knob=document.querySelector('#knob');
 let joyX=0,joyY=0,activeTouch=null;
@@ -98,6 +114,8 @@ stick.addEventListener('pointerup',endStick);stick.addEventListener('pointercanc
 
 const clock=new THREE.Clock();
 const target=new THREE.Vector3();
+const desiredCamera=new THREE.Vector3();
+const cameraDirection=new THREE.Vector3();
 function animate(){
   requestAnimationFrame(animate);
   const dt=Math.min(clock.getDelta(),.04);
@@ -112,8 +130,20 @@ function animate(){
   if(input.lengthSq()>.01){soldier.rotation.y=Math.atan2(move.x,move.z);soldier.position.y=Math.abs(Math.sin(performance.now()*.012))*.07;}
   else soldier.position.y=0;
   target.set(soldier.position.x,1.5,soldier.position.z);
-  const offset=new THREE.Vector3(0,6.2,-10).applyAxisAngle(new THREE.Vector3(0,1,0),yaw);
-  camera.position.lerp(target.clone().add(offset),1-Math.exp(-6*dt));
+  const horizontal=Math.cos(pitch)*cameraDistance;
+  desiredCamera.set(
+    target.x+Math.sin(yaw)*horizontal,
+    target.y+Math.sin(pitch)*cameraDistance,
+    target.z-Math.cos(yaw)*horizontal
+  );
+  cameraDirection.copy(desiredCamera).sub(target);
+  const desiredLength=cameraDirection.length();
+  cameraDirection.normalize();
+  cameraRay.set(target,cameraDirection);
+  cameraRay.far=desiredLength;
+  const hits=cameraRay.intersectObjects(cameraBlockers,false);
+  if(hits.length) desiredCamera.copy(target).addScaledVector(cameraDirection,Math.max(2.2,hits[0].distance-.65));
+  camera.position.lerp(desiredCamera,1-Math.exp(-9*dt));
   camera.lookAt(target.x,target.y,target.z);
   renderer.render(scene,camera);
 }
